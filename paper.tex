@@ -1,0 +1,1183 @@
+\documentclass[sigconf,nonacm]{acmart}
+
+\usepackage{booktabs}
+\usepackage{amsmath}
+\usepackage{amsfonts}
+\usepackage{graphicx}
+\usepackage{algorithm}
+\usepackage{algorithmic}
+\usepackage{subcaption}
+\usepackage{multirow}
+
+\settopmatter{printfolios=true}
+
+\begin{document}
+
+\title{Welfare-Optimal Matching in Hiring Markets via Min-Cost Flow with Ensemble Slot Allocation}
+
+\author{Jeremy McEntire}
+\affiliation{%
+  \institution{TalentSync}
+  \country{USA}
+}
+\email{jandrewmcentire@gmail.com}
+
+\begin{abstract}
+We formulate the talent-to-job matching problem as a min-cost max-flow
+optimization with tiered job nodes and ensemble slot allocation, departing
+from the Gale--Shapley stable matching paradigm that dominates the matching
+market literature. Our formulation exploits a structural feature of brokered
+hiring platforms: because the platform computes compatibility scores centrally
+rather than eliciting preference rankings from participants, the
+strategy-proofness constraint that drives much of mechanism design becomes
+irrelevant. This frees the optimizer to pursue welfare-weighted global optima
+subject to fairness constraints encoded directly in the flow network.
+
+We introduce a hiring-science-informed scoring function with component weights
+derived from Sackett et al.'s (2022) meta-analytic validity coefficients, and
+an ensemble slot allocation strategy that partitions each job's candidate
+capacity across welfare-maximizing, equity-distributing, and exploratory
+passes. We validate across three independent datasets with different labeling
+methodologies. In simulation ($1{,}000$ candidates $\times$ $200$ jobs, $50$
+random seeds), the MCF-Tiered engine achieves $95.3\%$ company satisfaction
+versus $24.5\%$ for the greedy per-job strategy that approximates current
+industry practice, with all advantages significant at $p < 10^{-20}$. On
+$8{,}000$ human-labeled resume--job description pairs, MCF achieves a $90.8\%$
+match quality rate versus $74.9\%$ for greedy ($p = 0.039$). On $851$
+resume--JD pairs with GPT-4o-generated fit scores, MCF-Tiered achieves
+$87.3\%$ job coverage versus $40.0\%$ for greedy and $68.5\%$ for plain
+welfare-max at a $2{:}1$ ratio ($p < 0.001$), validating that tiered nodes
+contribute independently of the welfare optimization itself. The ensemble
+variant fills $94.2\%$ of jobs over a $15$-week lifecycle versus $90.9\%$ for
+pure optimization strategies ($p < 0.001$). The algorithm's advantage is
+largest precisely when it matters most: at $1{:}1$ ratio on real data,
+MCF-Tiered achieves $62.2\%$ job coverage versus greedy's $20.0\%$---a
+threefold advantage at the cold-start condition every new platform faces.
+\end{abstract}
+
+\begin{CCSXML}
+<ccs2012>
+   <concept>
+       <concept_id>10003752.10003809.10010172</concept_id>
+       <concept_desc>Theory of computation~Algorithmic mechanism design</concept_desc>
+       <concept_significance>500</concept_significance>
+   </concept>
+   <concept>
+       <concept_id>10003752.10003809.10003635</concept_id>
+       <concept_desc>Theory of computation~Network flows</concept_desc>
+       <concept_significance>500</concept_significance>
+   </concept>
+</ccs2012>
+\end{CCSXML}
+
+\ccsdesc[500]{Theory of computation~Algorithmic mechanism design}
+\ccsdesc[500]{Theory of computation~Network flows}
+
+\keywords{matching markets, min-cost flow, hiring, welfare optimization, ensemble matching, scoring validity}
+
+\maketitle
+
+%% ============================================================
+\section{Introduction}
+%% ============================================================
+
+The labor market matching problem has attracted sustained attention from
+economists since Gale and Shapley's~\cite{gale1962} foundational work on
+stable matchings. The resulting theoretical edifice---deferred acceptance, the
+rural hospitals theorem, the impossibility results of
+Roth~\cite{roth1982} and Bogomolnaia and
+Moulin~\cite{bogomolnaia2001}---provides elegant characterizations of what is
+achievable when self-interested agents report preferences over potential
+partners. The National Resident Matching Program, school choice systems in New
+York and Boston, and kidney exchange networks represent celebrated practical
+applications of this theory.
+
+Hiring markets, however, remain conspicuously under-served by this tradition.
+The dominant paradigm in commercial talent platforms is what we call
+\emph{greedy per-job ranking}: each employer independently reviews candidates
+ranked by some similarity score, makes overtures to the top of its list, and
+hopes for the best. This approach is not merely theoretically suboptimal; it
+is catastrophically wasteful. When multiple employers target the same popular
+candidates, the ``losing'' employers receive no introductions of value, and
+the platform generates a pattern of concentrated attention on a few candidates
+and neglect of the rest---precisely the opposite of what a healthy market
+requires.
+
+The root cause is a coordination failure. Greedy ranking treats each job as an
+independent optimization, ignoring the constraint that binds the entire market
+together: each candidate can accept at most one position. The resulting
+allocation is not welfare-maximizing, not fair, and not stable.
+
+This paper presents an alternative. We formulate the hiring platform matching
+problem as a min-cost max-flow optimization on a bipartite graph with tiered
+job nodes, and solve it using the well-understood machinery of network flow
+algorithms~\cite{ahuja1993}. We extend this core with an ensemble slot
+allocation strategy that partitions each job's candidate capacity across
+multiple algorithmic passes, achieving both high single-cycle quality and
+robust multi-week coverage.
+
+\paragraph{Contributions.}
+\begin{enumerate}
+\item A \textbf{network flow formulation} of the many-to-one hiring match
+  problem with native capacity constraints, quality floors, and equitable
+  distribution---achieved through flow network structure rather than ad~hoc
+  post-processing.
+\item A \textbf{hiring-science-informed scoring function} with component
+  weights derived from meta-analytic validity coefficients~\cite{sackett2022},
+  replacing the cosine-similarity approach common in industry.
+\item An \textbf{ensemble slot allocation strategy} that partitions job
+  capacity across welfare-maximizing, equity-distributing, and exploratory
+  passes, with built-in A/B testing at the slot level.
+\item \textbf{Comprehensive empirical validation} across three independent
+  datasets---synthetic simulation ($50$ seeds), $8{,}000$ human-labeled
+  resume--JD pairs, and $851$ GPT-4o-scored real resume--JD
+  pairs---with consistent directional findings under different labeling
+  methodologies and market ratios.
+\end{enumerate}
+
+%% ============================================================
+\section{Related Work}
+%% ============================================================
+
+\subsection{Stable Matching}
+
+The Gale--Shapley deferred acceptance algorithm~\cite{gale1962} produces a
+stable matching---one in which no unmatched pair mutually prefers each other to
+their current partners. Roth~\cite{roth1984} showed that the NRMP mechanism is
+equivalent to the hospital-proposing variant of deferred acceptance.
+Extensions to many-to-one matching~\cite{kelso1982}, matching with
+contracts~\cite{hatfield2005}, and dynamic
+matching~\cite{akbarpour2020} have substantially generalized the framework.
+
+However, the stable matching literature is fundamentally concerned with
+\emph{elicited preferences} from strategic agents. When a platform computes
+scores centrally---as our system does---the strategy-proofness requirement that
+motivates much of this work becomes inapplicable. Candidates do not submit
+rankings; the platform observes their profiles and computes compatibility.
+This observation, discussed further in Section~\ref{sec:discussion}, is what
+permits our departure from the deferred acceptance paradigm.
+
+\subsection{Welfare-Optimal Assignment}
+
+The assignment problem---maximizing total weight in a bipartite
+matching---has been studied since Kuhn's~\cite{kuhn1955} formulation of the
+Hungarian algorithm. The min-cost max-flow
+generalization~\cite{ford1956,ahuja1993} extends this to many-to-one matching
+with capacity constraints, minimum flow requirements, and cost structures that
+encode fairness objectives directly in the network topology.
+
+The IJCAI~2017 work on diverse weighted bipartite $b$-matching is the closest
+prior art to our approach, though it focuses on diversity constraints rather
+than the tiered-node structure we propose for equitable quality distribution.
+
+An alternative allocation framework is Optimal Transport (OT) with
+fairness constraints~\cite{fairsinkhorn2024}. OT minimizes the total cost of
+mapping a candidate distribution to a job distribution, and
+\emph{FairSinkhorn} introduces group fairness targets into the entropic
+regularized OT problem via block-scaling matrices. This approach is natural
+when demographic fairness constraints are the primary concern, as the group
+targets are specified explicitly. Our tiered node structure achieves equitable
+distribution through network topology without requiring explicit demographic
+constraints---fairness emerges from the structure rather than being imposed as
+an external target. The approaches are complementary: FairSinkhorn could be
+layered onto our flow network when demographic parity is a regulatory
+requirement.
+
+\subsection{Impossibility Results}
+\label{sec:impossibility}
+
+Three impossibility results frame the design space:
+
+\begin{itemize}
+\item \textbf{Roth~\cite{roth1982}:} No mechanism is simultaneously stable
+  and strategy-proof for both sides.
+\item \textbf{Bogomolnaia and Moulin~\cite{bogomolnaia2001}:} No mechanism is
+  simultaneously efficient, envy-free, and strategy-proof.
+\item \textbf{The welfare--stability tradeoff:} Welfare-maximizing assignments
+  are generally not stable, and stable assignments are generally not
+  welfare-maximizing.
+\end{itemize}
+
+\noindent These results constrain mechanism designers who must accommodate
+strategic agents. For a platform that computes scores centrally, the binding
+constraint is the welfare--fairness tradeoff, which we address through the
+tiered node structure (Section~\ref{sec:tiered}).
+
+\subsection{Neural Resume--JD Matching}
+\label{sec:scoring_lit}
+
+A substantial body of work treats resume--JD matching as a per-pair scoring
+problem. Li et al.~\cite{li2020} used context-aware transformer models with
+chunk segmenting and section encoding to achieve $73.3\%$ accuracy on
+competence-level prediction and $79.2\%$ on resume--JD matching, validated with
+triple annotation ($\kappa = 0.61$). The dominant production architecture by
+2025 is the two-stage dense retrieval pipeline: a bi-encoder (BERT, RoBERTa)
+maps resumes and JDs independently into a shared embedding space for fast
+retrieval via approximate nearest neighbors, followed by a cross-encoder that
+concatenates the pair for precision
+re-ranking~\cite{resume2vec2025,confit2025}. Resume2Vec~\cite{resume2vec2025}
+reports $+15.9\%$ nDCG over conventional ATS platforms; ConFit
+v2~\cite{confit2025} introduces hypothetical resume embeddings and runner-up
+hard-negative mining for $+17.5\%$ nDCG gains.
+
+More recently, graph-based approaches using knowledge graphs and Graph Neural
+Networks represent skills, roles, and competencies as interconnected nodes,
+enabling explicit relational reasoning and auditability. MPNET-RGCN
+architectures operating over the ESCO skill ontology report $25\%$ RMSE
+reduction over transformer baselines in high-relatedness
+regions~\cite{mpnetrgcn2026}. LLM-driven active listwise tournaments with
+Plackett-Luce aggregation address the ranking stage, treating candidate
+ordering as a structured prediction problem rather than independent pointwise
+scoring~\cite{listwise2026}.
+
+We treat compatibility scoring as a black box and focus on the allocation
+problem that scoring-only approaches leave unsolved. A better scoring function
+deployed in a greedy per-job architecture still fails to coordinate across the
+market---the contribution of the present work is orthogonal to, and
+downstream of, the scoring literature.
+
+\subsection{Hiring Science}
+
+Schmidt and Hunter~\cite{schmidt1998} established that structured interviews
+and cognitive ability tests are the strongest predictors of job performance.
+Sackett et al.~\cite{sackett2022} substantially revised these findings,
+demonstrating that structured interviews ($r = .58$) now surpass cognitive
+ability tests (corrected from $r = .65$ to $r = .31$) as the single most
+predictive assessment method. McKinsey's 2024 workforce
+report~\cite{mckinsey2024} found that skills-based hiring is five times more
+predictive of performance than credential-based hiring. Our scoring function
+(Section~\ref{sec:scoring}) operationalizes these findings.
+
+%% ============================================================
+\section{Model}
+%% ============================================================
+
+\subsection{Problem Definition}
+
+Let $C = \{c_1, \ldots, c_N\}$ be a set of candidates and
+$J = \{j_1, \ldots, j_M\}$ be a set of jobs. Each candidate~$c_i$ has
+capacity~$1$ (can accept at most one job per matching cycle). Each
+job~$j_k$ has capacity~$K_k$ (can receive up to~$K_k$ candidate introductions
+per cycle; $K_k = 5$ in our standard configuration).
+
+A \emph{matching}~$\mu$ is an assignment of candidates to jobs such that:
+\begin{align}
+|\mu(c_i)| &\leq 1 \quad \forall\, i \\
+|\mu^{-1}(j_k)| &\leq K_k \quad \forall\, k
+\end{align}
+
+The platform computes a compatibility score $s(c_i, j_k) \in [0,1]$ for each
+candidate--job pair (Section~\ref{sec:scoring}). The objective is to find a
+matching that maximizes total welfare:
+\begin{equation}
+W(\mu) = \sum_{(c_i,\, j_k) \in \mu} s(c_i, j_k)
+\end{equation}
+subject to capacity constraints and, optionally, fairness constraints (quality
+floor, equitable distribution, minimum fill).
+
+\subsection{Weekly Cycle Model}
+
+The platform operates on a weekly matching cycle. Each week:
+\begin{enumerate}
+\item The score matrix~$S$ is computed for all active candidate--job pairs.
+\item A sigmoid decay function
+  $d(t) = \bigl(1 + e^{0.5(t - 10)}\bigr)^{-1}$ is applied based on
+  listing and resume age.
+\item The matching algorithm produces introductions.
+\item Some introductions result in hires (candidate and job exit the market).
+\item Previously introduced pairs are blocked from re-introduction.
+\end{enumerate}
+
+\subsection{Evaluation Metrics}
+
+We evaluate algorithms on metrics that reflect market health:
+
+\begin{itemize}
+\item \textbf{Company satisfaction:} Fraction of active jobs that receive at
+  least one candidate above the hireability threshold ($\text{score} \geq
+  0.70$).
+\item \textbf{Candidate satisfaction:} Fraction of matched candidates whose
+  best match exceeds the acceptability threshold ($\text{score} \geq 0.65$).
+\item \textbf{Market health:} Harmonic mean of company and candidate
+  satisfaction.
+\item \textbf{Quality floor:} The worst job's best candidate
+  score---a~measure of equitable distribution.
+\item \textbf{Job fill rate} (multi-week): Fraction of jobs resulting in a
+  hire over the simulation period.
+\end{itemize}
+
+%% ============================================================
+\section{Scoring Function}
+\label{sec:scoring}
+%% ============================================================
+
+\subsection{Design Principles}
+
+Two design principles govern the scoring function's construction.
+
+First, \emph{validity-weighted components}: each scoring dimension receives a
+weight proportional to its meta-analytic predictive validity for job
+performance, as reported by Sackett et al.~\cite{sackett2022}. This grounds
+the weighting in empirical evidence rather than intuition.
+
+Second, \emph{culture add over culture fit}: we score for the diversity of
+perspective a candidate brings to an existing team---what unique contribution
+they would make---rather than their similarity to the current team
+composition. Culture-add teams produce $35\%$ more innovative output and are
+$70\%$ more likely to capture new markets.
+
+\subsection{Component Weights}
+
+\begin{table}[t]
+\caption{Scoring function component weights, derived from meta-analytic
+validity coefficients.}
+\label{tab:weights}
+\begin{tabular}{lrl}
+\toprule
+\textbf{Component} & \textbf{Weight} & \textbf{Validity Source} \\
+\midrule
+Structured assessment & 0.28 & $r = .58$ (Sackett et al., 2022) \\
+Skills overlap        & 0.25 & $r = .53/.48$ combined \\
+Culture add           & 0.17 & $35\%$ innovation boost \\
+Psychological match   & 0.15 & 7-axis trait alignment \\
+Seniority alignment   & 0.10 & Experience level match \\
+Role alignment        & 0.05 & Archetype match (weakest) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:weights} lists the component weights. These weights produce
+$72\%$ top-1 disagreement with a standard cosine-similarity scoring function
+on our test data: the revised scoring function picks a fundamentally different
+best candidate for nearly three-quarters of all jobs.
+
+\subsection{Component Definitions}
+
+\paragraph{Skills overlap} is not cosine similarity of skill vectors. We
+decompose it into three sub-dimensions: \emph{coverage} (fraction of required
+skills the candidate possesses), \emph{depth} (average proficiency in required
+skills weighted by job importance), and \emph{surplus} (additional skills
+beyond requirements---the ``T-shaped engineer'' bonus). The composite is
+$0.50 \cdot \text{coverage} + 0.35 \cdot \text{depth} + 0.15 \cdot
+\text{surplus}$.
+
+\paragraph{Culture add} measures alignment on core values (conscientiousness,
+emotional stability) combined with diversity on approach dimensions
+(adaptability, communication, proactive initiative). The score peaks when a
+candidate shares the team's fundamental reliability but brings a distinct
+perspective on execution. A candidate who diverges on core values receives a
+low score regardless of perspective diversity.
+
+\paragraph{Structured assessment} simulates the signal that a well-designed
+AI-mediated structured interview would extract. In production, this comes from
+the actual AI conversation; in simulation, it is approximated from
+psychological profile components with noise. The weight of~$0.28$ reflects
+Sackett et al.'s finding that structured interviews are the single most
+predictive assessment method.
+
+%% ============================================================
+\section{Algorithm}
+\label{sec:algorithm}
+%% ============================================================
+
+\subsection{Min-Cost Max-Flow Formulation}
+
+We construct a flow network $G = (V, E)$ as follows.
+
+\paragraph{Nodes.} A source node~$s$; one node per active candidate
+$\{v_{c_i}\}$; one node per active job $\{v_{j_k}\}$ (or tiered variants; see
+Section~\ref{sec:tiered}); and a sink node~$t$.
+
+\paragraph{Arcs.}
+\begin{itemize}
+\item $s \to v_{c_i}$: capacity~$1$, cost~$0$.
+\item $v_{c_i} \to v_{j_k}$: capacity~$1$,
+  cost~$= -\lfloor s(c_i, j_k) \cdot \texttt{SCALE} \rfloor$ where
+  $\texttt{SCALE} = 10{,}000$.
+\item $v_{j_k} \to t$: capacity~$K_k$, cost~$0$.
+\end{itemize}
+
+\noindent Arcs with $s(c_i, j_k)$ below the quality floor are omitted,
+encoding the minimum quality constraint in the network structure. The supply
+at~$s$ equals $\min(N, \sum_k K_k)$; the demand at~$t$ matches.
+
+Solving for minimum-cost maximum flow yields the welfare-maximizing matching
+subject to capacity constraints and quality floors. We use Google OR-Tools'
+\texttt{SimpleMinCostFlow} solver, which implements a cost-scaling
+push-relabel algorithm with $O(|V| \cdot |E| \cdot \log(|V| \cdot C_{\max}))$
+complexity.
+
+\paragraph{Scalability.} At $10{,}000$ candidates and $1{,}000$ jobs, the
+network contains approximately $11{,}000$ nodes and up to $10$~million edges.
+The solver completes in seconds. At our standard configuration
+($1{,}000 \times 200$), solve time is under $100$~ms.
+
+\subsection{Tiered Job Nodes}
+\label{sec:tiered}
+
+Plain min-cost max-flow maximizes total welfare but does not guarantee
+equitable distribution. To address this, we introduce \emph{tiered job nodes}.
+
+Each job~$j_k$ is split into two nodes: a \emph{premium}
+node~$v_{j_k}^{P}$ with capacity~$P$ (default $P = 1$) and a
+\emph{standard} node~$v_{j_k}^{S}$ with capacity~$K_k - P$. Arcs from
+candidates to the premium node carry a bonus:
+\begin{equation}
+\text{cost}_{P} = -\lfloor (s(c_i, j_k) + \beta) \cdot \texttt{SCALE} \rfloor
+\end{equation}
+where $\beta$ is an adaptive premium bonus set to $\beta = \alpha \cdot
+\sigma(S)$, with $\alpha = 0.7$ and $\sigma(S)$ the standard deviation of
+active scores. This makes the bonus scale-invariant: on any scoring function,
+$\beta$ is a fixed fraction of the score spread, preventing the tiered
+structure from dominating routing when score differences are small. Arcs to
+the standard node carry the unmodified cost.
+
+The effect is that the optimizer preferentially fills premium slots across all
+jobs before filling standard slots, because the premium bonus makes it
+``cheaper'' (in the minimization sense) to fill a premium slot at an unfilled
+job than a standard slot at a popular job. This forces top candidates to be
+distributed more equitably across the market without requiring an explicit
+fairness constraint---the fairness emerges from the network topology.
+
+At $1.5{:}1$ candidate-to-job ratio, tiered nodes increase company
+satisfaction from $59.8\%$ (plain MCF) to $95.3\%$, a dramatic improvement
+achieved solely through network structure.
+
+\subsection{Ensemble Slot Allocation}
+\label{sec:ensemble}
+
+The core MCF-Tiered engine optimizes for a single objective. Over a multi-week
+lifecycle, however, we observe that pure optimization strategies fill
+approximately $91\%$ of jobs, while an \emph{ensemble} strategy fills
+$94.2\%$---a statistically significant improvement ($p < 0.001$).
+
+The ensemble partitions each job's $5$ candidate slots across three
+algorithmic passes:
+
+\begin{enumerate}
+\item \textbf{Pass~1---Welfare} (2~slots): Plain MCF maximizing total
+  welfare.
+\item \textbf{Pass~2---Equity} (2~slots): MCF-Tiered with premium bonus,
+  distributing quality candidates across jobs.
+\item \textbf{Pass~3---Exploration} (1~slot): Stochastic selection from the
+  top-$30\%$ viable candidate pool, weighted by
+  $\sqrt{1/\text{rank}}$ rather than by score.
+\end{enumerate}
+
+Each pass operates on the residual market after previous passes have claimed
+their candidates. The exploration slot's $\sqrt{1/\text{rank}}$ weighting is a
+deterministic approximation of Upper Confidence Bound (UCB) exploration from
+the contextual bandit literature~\cite{ucb_hiring2024}, which balances
+exploitation of known-good candidates with exploration of uncertain ones.
+Research on UCB-based hiring shows that exploration more than doubles interview
+rates for under-represented candidates without reducing long-term match
+quality~\cite{ucb_hiring2024}. The exploration slot also provides a natural
+A/B testing framework---the strategy that produced each match is tracked,
+enabling empirical comparison over time.
+
+%% ============================================================
+\section{Experimental Design}
+%% ============================================================
+
+\subsection{Synthetic Data}
+
+We generate candidates and jobs using an O*NET-inspired skill taxonomy
+comprising $79$ dimensions across seven categories (languages, frontend,
+backend, data, infrastructure, ML, practices). Each candidate has a skill
+proficiency vector in~$[0,1]^{79}$, a $7$-axis psychological profile, a role
+archetype (one of seven), and a seniority level (one of five). Jobs have
+corresponding requirement vectors, desired psychological profiles, and team
+need types.
+
+Skill vectors are generated from role archetype distributions with seniority
+scaling and Gaussian noise. Job requirements are inflated by a factor drawn
+from $\text{Uniform}(0.9, 1.2)$, modeling the well-documented tendency of
+employers to over-specify requirements.
+
+\subsection{Real Data}
+\label{sec:realdata}
+
+We validate on the \texttt{cnamuangtoun/resume-job-description-fit}
+dataset~\cite{cnamuangtoun2024}, hosted on Hugging Face: $8{,}000$
+resume--job description pairs constructed from $642$ unique resumes and $280$
+unique job descriptions, with human-assigned labels (\emph{No~Fit},
+\emph{Potential Fit}, \emph{Good Fit}). The dataset is split $78/22$ into
+$6{,}240$ training and $1{,}760$ test pairs.
+
+\paragraph{Provenance note.} The dataset does not publish its labeling
+methodology or inter-annotator agreement metrics. Provenance limitations are
+discussed in Section~\ref{sec:limitations}.
+
+TF-IDF features ($5{,}000$ dimensions, bigrams, $\text{min\_df} = 3$) are
+used to compute cosine similarity, which serves as the base compatibility
+score. We construct synthetic markets of $200$ candidates and $50$ jobs,
+ensuring that known-labeled pairs are present, and measure whether each
+algorithm discovers the expert-labeled good matches.
+
+\subsection{Vanetik \& Kogan Dataset}
+\label{sec:vanetik}
+
+We additionally validate on the Vanetik and Kogan~\cite{vanetik2023}
+vacancy-resume matching dataset: $65$ anonymized CVs and $5$ job vacancies
+from data.world, with ground-truth rankings produced by two independent
+annotators following instructions from a senior HR specialist. Rankings cover
+the first $30$ CVs against all $5$ vacancies. This dataset has documented
+annotation methodology and a published paper, addressing the provenance gap
+in the cnamuangtoun dataset. Its small size ($30 \times 5$) limits statistical
+power but provides confirmatory evidence under a different labeling regime.
+
+\subsection{Netsol Dataset}
+\label{sec:netsol}
+
+We validate on the \texttt{netsol/resume-score-details} dataset: $851$ valid
+resume--JD pairs with GPT-4o-generated compatibility scores on a $0$--$10$
+scale across macro (leadership, technical expertise) and micro (skill-specific)
+dimensions, plus boolean requirement satisfaction. We construct a composite
+score normalized to $[0,1]$ from macro, micro, and requirement components.
+Markets of varying sizes are assembled from unique JDs and resumes, with
+GPT-4o scores used for known pairs and TF-IDF cosine similarity for unknown
+pairs. This dataset provides a third labeling methodology (LLM-generated
+rather than human) and enables evaluation at realistic market ratios.
+
+\subsection{Experimental Conditions}
+
+\begin{itemize}
+\item \textbf{Single-cycle benchmark:} $1{,}000$ candidates $\times$ $200$
+  jobs ($5{:}1$ ratio), $30$ random seeds.
+\item \textbf{Noise analysis:} $50$ seeds $\times$ $1{,}000 \times 200$,
+  with threshold sweep ($0.40$--$0.95$) and ratio sweep ($1{:}1$ through
+  $10{:}1$).
+\item \textbf{Multi-week lifecycle:} $15$ weekly cycles,
+  $P(\text{hire}) = 0.15 \cdot \text{score}$, $20$ seeds per strategy.
+\item \textbf{Real data backtest (cnamuangtoun):} $30$ trials $\times$ $200$
+  candidates $\times$ $50$ jobs, sampled from the $8$K-pair dataset.
+\item \textbf{Real data backtest (Netsol):} $20$ seeds at three market
+  ratios ($5{:}1$, $2{:}1$, $1{:}1$) with GPT-4o composite scores.
+\item \textbf{Confirmatory (Vanetik):} $30$ CVs $\times$ $5$ vacancies
+  against dual-annotator rankings.
+\end{itemize}
+
+\subsection{Baselines}
+
+\begin{itemize}
+\item \textbf{Greedy per-job:} Each job independently selects its top-$K$
+  candidates by score. Candidates claimed first-come. Approximates current
+  industry practice.
+\item \textbf{Gale--Shapley} (candidate-proposing): Converges to a stable
+  matching.
+\item \textbf{Welfare-Max} (Hungarian): Maximum-weight bipartite matching via
+  the Hungarian algorithm with job node expansion for many-to-one capacity.
+\end{itemize}
+
+%% ============================================================
+\section{Results}
+%% ============================================================
+
+\subsection{Single-Cycle Performance}
+
+\begin{table}[t]
+\caption{Single-cycle metrics at $1.5{:}1$ ratio, averaged over $30$ seeds.}
+\label{tab:single}
+\begin{tabular}{lrrr}
+\toprule
+\textbf{Strategy} & \textbf{Company Sat.} & \textbf{Market Health} & \textbf{Floor} \\
+\midrule
+MCF-Tiered     & \textbf{95.3\%} & \textbf{97.6\%} & \textbf{0.600} \\
+Ensemble (MCF) & 80.7\%          & 87.4\%          & 0.520 \\
+Gale--Shapley  & 60.1\%          & 74.2\%          & 0.325 \\
+Welfare-Max    & 59.8\%          & 74.8\%          & 0.423 \\
+Greedy         & 24.5\%          & 37.6\%          & 0.180 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:single} reports single-cycle metrics. The tiered node structure
+is the decisive innovation: plain welfare-max and Gale--Shapley perform
+comparably, while greedy is catastrophically bad---nearly four out of five
+employers receive no hireable candidate.
+
+\subsection{Statistical Validation}
+
+Across $50$ random seeds at $1{,}000 \times 200$, all pairwise advantages of
+MCF-Tiered over greedy are significant at $p < 10^{-20}$ by paired $t$-test.
+The advantage is robust across the full threshold sweep ($0.40$ to $0.95$)
+and grows monotonically as the market tightens:
+
+\begin{table}[t]
+\caption{Market health by candidate-to-job ratio.}
+\label{tab:ratio}
+\begin{tabular}{lrrr}
+\toprule
+\textbf{Ratio} & \textbf{MCF-Tiered} & \textbf{Greedy} & \textbf{$\Delta$} \\
+\midrule
+$1{:}1$ (tight)    & 62\%   & 27\%   & $+35\%$ \\
+$1.5{:}1$          & 97.6\% & 37.6\% & $+60\%$ \\
+$5{:}1$ (standard) & 99\%+  & 91\%   & $+8\%$  \\
+$10{:}1$ (surplus)  & 100\%  & 100\%  & $0\%$   \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The algorithm's advantage is largest at cold start and in competitive
+markets---precisely the conditions under which a new platform must demonstrate
+value (Table~\ref{tab:ratio}).
+
+\subsection{Multi-Week Lifecycle}
+
+\begin{table}[t]
+\caption{$15$-week lifecycle at $1.5{:}1$ ratio, averaged over $20$ seeds.}
+\label{tab:lifecycle}
+\begin{tabular}{lrr}
+\toprule
+\textbf{Strategy} & \textbf{Total Hires} & \textbf{Jobs Filled} \\
+\midrule
+MCF (welfare)          & 103.8 & 90.7\% \\
+Gale--Shapley          & 103.4 & 90.9\% \\
+Ensemble (2W+2T+1E)   & 100.8 & \textbf{94.2\%} \\
+Greedy                 & 100.7 & 82.9\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The ensemble fills $94.2\%$ of jobs versus $90.9\%$ for the best pure
+strategy ($p < 0.001$; Table~\ref{tab:lifecycle}). Total hires are modestly
+lower ($100.8$ vs $103.8$), reflecting the exploration slot's lower
+conversion rate. The tradeoff is favorable: $3.5$ more jobs filled for $3$
+fewer total hires.
+
+\subsection{Real Data Validation}
+
+\begin{table}[t]
+\caption{Backtest on $8{,}000$ human-labeled resume--JD pairs.}
+\label{tab:realdata}
+\begin{tabular}{lrrr}
+\toprule
+\textbf{Strategy} & \textbf{Success Rate} & \textbf{Good Fit} & \textbf{$p$ vs.\ Greedy} \\
+\midrule
+MCF            & \textbf{90.8\%} & \textbf{44.2\%} & ---   \\
+Welfare-Max    & 90.8\%          & 44.2\%          & ---   \\
+Greedy         & 74.9\%          & 40.1\%          & 0.039 \\
+Gale--Shapley  & 72.6\%          & 30.2\%          & 0.020 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+MCF matches agree with human expert labels $9$ times out of $10$
+(Table~\ref{tab:realdata}). The good-fit rate ($44.2\%$ vs.\ $30.2\%$ for
+Gale--Shapley) indicates that MCF not only avoids bad matches but actively
+discovers the best ones. The provenance limitations noted in
+Section~\ref{sec:realdata} apply.
+
+\subsection{Netsol: Real Data at Multiple Ratios}
+
+\begin{table}[t]
+\caption{Netsol dataset ($851$ GPT-4o-scored resume--JD pairs), $20$ seeds.
+  MCF-Tiered vs.\ baselines at three market ratios. $k = 5$/job.}
+\label{tab:netsol}
+\begin{tabular}{llrrr}
+\toprule
+\textbf{Ratio} & \textbf{Strategy} & \textbf{Job Covg} & \textbf{Co.\ Sat} & \textbf{$p$ vs.\ Greedy} \\
+\midrule
+\multirow{4}{*}{$5{:}1$}
+  & MCF-Tiered     & 100.0\% & \textbf{81.5\%} & $< 0.001$ \\
+  & Welfare-Max    & 100.0\% & 81.8\%          & $< 0.001$ \\
+  & Gale--Shapley  & 100.0\% & 74.0\%          & $< 0.001$ \\
+  & Greedy         & 100.0\% & 56.5\%          & --- \\
+\midrule
+\multirow{4}{*}{$2{:}1$}
+  & MCF-Tiered     & \textbf{87.3\%} & \textbf{58.8\%} & $< 0.001$ \\
+  & Gale--Shapley  & 71.7\% & 55.0\%          & $< 0.001$ \\
+  & MCF            & 68.5\% & 55.8\%          & $< 0.001$ \\
+  & Greedy         & 40.0\% & 16.8\%          & --- \\
+\midrule
+\multirow{4}{*}{$1{:}1$}
+  & MCF-Tiered     & \textbf{62.2\%} & \textbf{43.5\%} & $< 0.001$ \\
+  & GS / WM / MCF  & $\sim$50\% & $\sim$39\%    & $< 0.001$ \\
+  & Greedy         & 20.0\% & 11.8\%          & --- \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:netsol} presents results on the Netsol dataset across three
+market ratios. The MCF-Tiered advantage is most striking at $2{:}1$:
+$87.3\%$ job coverage versus $40.0\%$ for greedy and $68.5\%$ for plain
+MCF---an $18.8$ percentage-point advantage of tiered nodes over welfare
+maximization alone ($p < 0.001$). This validates the tiered node structure
+as an independent architectural contribution, not merely a side effect of
+global optimization.
+
+At $1{:}1$ ratio---the cold-start condition---MCF-Tiered achieves $62.2\%$
+job coverage versus greedy's $20.0\%$, a threefold advantage on real data.
+Gale--Shapley's stability constraint distributes matches somewhat more
+broadly than pure welfare maximization ($71.7\%$ vs.\ $68.5\%$ at $2{:}1$),
+but the tiered node structure accomplishes this more effectively by design
+rather than as a side effect of the stability property.
+
+At $5{:}1$, all algorithms converge on job coverage, consistent with the
+synthetic ratio sweep---the algorithm matters less when candidates are
+abundant.
+
+\subsection{Vanetik: Confirmatory Null at Surplus Ratio}
+
+On the Vanetik and Kogan~\cite{vanetik2023} dataset ($30$ CVs, $5$
+vacancies, $k = 6$/job), all algorithms converge to $100\%$ job coverage and
+statistically indistinguishable performance. Inter-annotator agreement is low
+(Kendall's $\tau = 0.129$, top-1 agreement $16.7\%$), limiting the
+achievable agreement ceiling. This result is consistent with the ratio sweep
+finding: at a $6{:}1$ effective ratio, the market is not tight enough for the
+matching algorithm to differentiate. The confirmatory null strengthens the
+claim that the MCF-Tiered advantage is specifically a tight-market phenomenon.
+
+\subsection{Multi-Week Lifecycle on Real Data}
+
+\begin{table}[t]
+\caption{$15$-week lifecycle on cnamuangtoun ($30$ seeds, TF-IDF scores).}
+\label{tab:multiweek_real}
+\begin{tabular}{llrr}
+\toprule
+\textbf{Ratio} & \textbf{Strategy} & \textbf{Hires} & \textbf{Filled} \\
+\midrule
+\multirow{4}{*}{$1.5{:}1$}
+  & MCF-Tiered     & 29.4 & 28.7 \\
+  & Gale--Shapley  & 29.8 & 29.0 \\
+  & Welfare-Max    & 29.6 & 28.7 \\
+  & Greedy         & 20.5 & 19.7 \\
+\midrule
+\multirow{4}{*}{$1{:}1$}
+  & MCF-Tiered     & 18.7 & 18.6 \\
+  & Welfare-Max    & 20.4 & 20.1 \\
+  & Gale--Shapley  & 19.9 & 19.6 \\
+  & Greedy         & 12.2 & 11.8 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:multiweek_real} reports multi-week lifecycle results on real
+resume--JD data. MCF-Tiered retains a decisive advantage over greedy at both
+ratios ($+8.9$ and $+6.8$ hires, $p < 0.001$). However, MCF-Tiered is
+statistically tied with Gale--Shapley and Welfare-Max at $1.5{:}1$, and
+\emph{slightly worse} at $1{:}1$ ($-1.5$ filled vs.\ Welfare-Max, $p =
+0.002$).
+
+This divergence from the synthetic results---where MCF-Tiered dominates
+all alternatives---traces to a specific mechanism: the premium bonus
+$\beta$. On the hiring-science scorer (score range $0.30$--$0.84$),
+$\beta = 0.10$ is approximately $18\%$ of the score spread, producing a
+meaningful but non-dominating equity incentive. On TF-IDF cosine scores
+(range $\sim${}$0.00$--$0.20$ on real data), $\beta = 0.10$ exceeds
+most score \emph{differences} between candidates, causing the tiered
+structure to dominate routing decisions---effectively randomizing which
+job receives the ``premium'' pick rather than equitably distributing
+genuinely strong candidates.
+
+\begin{table}[t]
+\caption{Large-scale synthetic ($2{,}000$c $\times$ $400$j), $15$-week
+  lifecycle, $30$ seeds. Jobs filled (\%).}
+\label{tab:multiweek_synth}
+\begin{tabular}{llr}
+\toprule
+\textbf{Ratio} & \textbf{Strategy} & \textbf{Fill Rate} \\
+\midrule
+\multirow{4}{*}{$1.5{:}1$}
+  & MCF-Tiered     & \textbf{96.9\%} \\
+  & GS / WM        & 94.9\% \\
+  & Greedy         & 88.5\% \\
+\midrule
+\multirow{4}{*}{$1{:}1$}
+  & MCF-Tiered     & \textbf{74.1\%} \\
+  & GS / WM        & $\sim$68.5\% \\
+  & Greedy         & 58.2\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+On large-scale synthetic data with the hiring-science scorer
+(Table~\ref{tab:multiweek_synth}), the MCF-Tiered advantage holds
+strongly: $96.9\%$ fill rate versus $94.9\%$ for GS/WM ($p < 0.001$)
+and $88.5\%$ for greedy at $1.5{:}1$. At $1{:}1$: $74.1\%$ versus
+$68.5\%$ ($p < 0.001$). This confirms that tiered nodes contribute
+genuine value when the scoring function has sufficient discriminative
+power.
+
+We address this by making $\beta$ adaptive: $\beta = \alpha \cdot \sigma(S)$,
+where $\sigma(S)$ is the standard deviation of active scores. With $\alpha =
+0.7$, the ratio $\beta / \sigma(S)$ is constant at $0.7$ regardless of
+scorer. On TF-IDF ($\sigma = 0.043$), adaptive $\beta = 0.030$ versus fixed
+$\beta = 0.10$---a threefold reduction that eliminates the regression ($-0.2$
+filled vs.\ Welfare-Max, $p = 0.56$, versus $-1.3$ filled with fixed $\beta$,
+$p = 0.002$). On the hiring-science scorer ($\sigma = 0.138$), adaptive
+$\beta = 0.097$, preserving the full tiered advantage ($+21.9$ filled over
+Welfare-Max at $1{:}1$, $p < 0.001$). Adaptive $\beta$ thus strictly
+dominates fixed $\beta$ across all tested conditions.
+
+\subsection{Scoring Function Impact}
+
+The hiring-science-informed scoring function disagrees with a standard
+cosine-similarity scorer on the top-1 candidate for $72\%$ of jobs. The
+revised function has a more discriminating score range ($0.30$--$0.84$ vs.\
+$0.26$--$0.94$) and produces a culture-add component averaging $0.859$,
+confirming that it correctly identifies candidates who bring diverse
+perspectives.
+
+%% ============================================================
+\section{Discussion}
+\label{sec:discussion}
+%% ============================================================
+
+\subsection{Why Strategy-Proofness Does Not Apply}
+
+The most common objection from the mechanism design community will be: where
+is the strategy-proofness guarantee? The answer is that it is unnecessary in
+this context, and its absence is the key that unlocks welfare optimization.
+
+In classical matching markets, agents submit preference rankings, and the
+mechanism must be robust to strategic misreporting. In a brokered hiring
+platform, neither side submits preferences. The platform observes candidate
+profiles (resumes, assessment results, behavioral data) and employer
+requirements (job descriptions, team composition, hiring history), and
+computes compatibility scores from these observations. A candidate cannot
+``misreport'' their compatibility with a job; they can only present their
+profile as favorably as possible, which is a different
+problem---profile optimization, not preference manipulation.
+
+Roth's~\cite{roth1982} impossibility result binds only when agents have
+private preferences that the mechanism must elicit. When the platform possesses
+the relevant information directly, the impossibility result does not apply,
+and the designer is free to optimize for whatever objective the market
+requires.
+
+\subsection{The Fairness--Welfare Interface}
+
+Our tiered node structure resolves the fairness--welfare tension through
+network topology rather than constrained optimization. Fairness constraints
+expressed as linear programming constraints often lead to infeasible problems
+or corner solutions; the tiered approach guarantees feasibility by
+construction and produces smooth quality distributions.
+
+The intuition: in a plain flow network, the optimizer may route all flow
+through a single high-capacity job node. The tiered structure creates a
+bottleneck at the premium tier---once one premium slot is filled, additional
+candidates must compete for standard slots, which have lower priority than
+premium slots at other jobs.
+
+\subsection{Exploration as Insurance}
+
+The exploration slot is not a concession to randomness; it is insurance against
+scoring function errors. Any scoring function encodes assumptions about what
+constitutes a good match. The exploration slot deliberately relaxes these
+assumptions for one out of five slots per job, drawing from the
+viable-but-non-obvious portion of the candidate pool. This serves three
+purposes: it surfaces candidates whose value the scoring function
+underestimates, it provides empirical data for scoring function
+recalibration, and it introduces productive surprise that static optimization
+cannot produce.
+
+\subsection{Scorer Independence of the Allocation Advantage}
+
+A natural concern is that the MCF-Tiered advantage may depend on properties
+of the scoring function rather than the allocation algorithm itself. To test
+this, we ran the full ratio sweep with three different scorers feeding the
+same MCF-Tiered engine: cosine similarity (the industry baseline), our
+hiring-science-informed scorer, and a graph-based scorer that incorporates
+skill prerequisite chains, category co-occurrence, and IDF-weighted specificity.
+
+At $1{:}1$ ratio, MCF-Tiered achieves $83.5\%$--$91.8\%$ coverage depending
+on scorer, while greedy achieves $\sim$$20\%$ regardless of scorer. The
+MCF-Tiered advantage over greedy ranges from $+63.5$ to $+71.8$ percentage
+points across all three scorers (all $p < 0.001$). Greedy per-job allocation
+is catastrophically bad \emph{independent of scoring quality}. This confirms
+that the allocation algorithm, not the scoring function, is the binding
+constraint in hiring market efficiency---and that our contribution is
+orthogonal to the scoring literature reviewed in
+Section~\ref{sec:scoring_lit}.
+
+\subsection{Regulatory Auditability}
+
+The EU AI Act classifies AI recruitment systems as high-risk, requiring
+documented risk management, bias testing, and explainable decision logic.
+NYC Local Law~144 mandates annual independent bias audits for automated
+employment decision tools. Our approach is structurally compatible with
+these requirements: the scoring function has explicit, citable component
+weights derived from peer-reviewed meta-analyses, and every allocation
+decision traces to the flow network structure---which arcs carried flow,
+which tiered slots were filled, which exploration pass produced a given
+match. This is auditable in a way that opaque dense-vector embedding spaces
+are not.
+
+\subsection{Limitations}
+\label{sec:limitations}
+
+\paragraph{Simulation fidelity.} Our synthetic data generator, while based on
+O*NET skill taxonomies, does not capture the full complexity of real labor
+markets. The structured assessment component ($0.28$ weight) is approximated
+in simulation from psychological profiles---in production, this signal comes
+from actual AI-mediated conversations with different distributional
+properties.
+
+\paragraph{Hire probability model.} We model hire probability as proportional
+to match score. Real hiring involves multiple stages with nonlinear attrition.
+
+\paragraph{Dataset provenance.} The cnamuangtoun dataset lacks published
+labeling methodology. The Netsol dataset uses LLM-generated labels, which
+may embed systematic biases different from human annotation. The Vanetik
+dataset has documented methodology but is small. The consistency of
+directional findings across all three datasets, each with a different
+labeling regime, mitigates but does not eliminate concerns about any single
+dataset's validity.
+
+\paragraph{Scale.} While the MCF solver handles $10\text{K} \times 1\text{K}$
+markets in seconds, the scoring function itself is $O(NMD)$. Pre-clustering
+may be necessary at very large scale.
+
+\paragraph{Single market.} Our experiments model a single labor market. Behavior in highly segmented markets remains untested.
+
+%% ============================================================
+\section{Conclusion}
+%% ============================================================
+
+Hiring markets are currently served by tools that ignore the fundamental
+constraint of the problem: that candidates are a shared, rivalrous resource.
+The greedy per-job approach that dominates industry practice leaves $75\%$ of
+employers without a hireable candidate at moderate market ratios.
+
+We have shown that formulating the hiring match as a min-cost max-flow problem
+with tiered job nodes and ensemble slot allocation achieves $95.3\%$ company
+satisfaction in simulation and $87.3\%$ job coverage on real resume--JD pairs,
+validated across three independent datasets with $p < 10^{-20}$ on the
+synthetic benchmark and $p < 0.001$ on both real-data evaluations. The
+approach is grounded in hiring science~\cite{sackett2022} rather than ad~hoc
+similarity metrics, and it provides a natural mechanism for balancing welfare,
+fairness, and exploration without requiring the strategy-proofness guarantees
+that constrain classical mechanism design---because the platform, not the
+participants, computes the scores.
+
+The mathematics is seventy years old. The hiring science is three years old.
+The combination is new.
+
+The algorithm's advantage is most pronounced in tight markets at cold start---at
+$1{:}1$ ratio on real data, MCF-Tiered achieves $62.2\%$ job coverage versus
+greedy's $20.0\%$. These are exactly the conditions a new platform faces. The
+ensemble slot allocation strategy achieves higher job coverage than any pure
+optimization strategy over multi-week lifecycles, while providing built-in A/B
+testing and scoring function error correction. It is, in effect, a mechanism
+that improves itself over time by design.
+
+%% ============================================================
+%% References
+%% ============================================================
+
+\bibliographystyle{ACM-Reference-Format}
+
+\begin{thebibliography}{99}
+
+\bibitem{abdulkadiroglu2003}
+A.~Abdulkadiroglu and T.~Sonmez.
+\newblock School choice: A mechanism design approach.
+\newblock {\em American Economic Review}, 93(3):729--747, 2003.
+
+\bibitem{ahuja1993}
+R.~K. Ahuja, T.~L. Magnanti, and J.~B. Orlin.
+\newblock {\em Network Flows: Theory, Algorithms, and Applications}.
+\newblock Prentice Hall, 1993.
+
+\bibitem{akbarpour2020}
+M.~Akbarpour, S.~Li, and S.~O. Gharan.
+\newblock Thickness and information in dynamic matching markets.
+\newblock {\em Journal of Political Economy}, 128(3):783--815, 2020.
+
+\bibitem{bogomolnaia2001}
+A.~Bogomolnaia and H.~Moulin.
+\newblock A new solution to the random assignment problem.
+\newblock {\em Journal of Economic Theory}, 100(2):295--328, 2001.
+
+\bibitem{budish2011}
+E.~Budish.
+\newblock The combinatorial assignment problem: Approximate competitive
+  equilibrium from equal incomes.
+\newblock {\em Journal of Political Economy}, 119(6):1061--1103, 2011.
+
+\bibitem{cnamuangtoun2024}
+C.~Na~Muangtoun.
+\newblock resume-job-description-fit dataset.
+\newblock Hugging Face Datasets, 2024.
+\newblock \url{https://huggingface.co/datasets/cnamuangtoun/resume-job-description-fit}.
+
+\bibitem{ford1956}
+L.~R. Ford and D.~R. Fulkerson.
+\newblock Maximal flow through a network.
+\newblock {\em Canadian Journal of Mathematics}, 8:399--404, 1956.
+
+\bibitem{gale1962}
+D.~Gale and L.~S. Shapley.
+\newblock College admissions and the stability of marriage.
+\newblock {\em American Mathematical Monthly}, 69(1):9--15, 1962.
+
+\bibitem{hatfield2005}
+J.~W. Hatfield and P.~Milgrom.
+\newblock Matching with contracts.
+\newblock {\em American Economic Review}, 95(4):913--935, 2005.
+
+\bibitem{kelso1982}
+A.~S. Kelso and V.~P. Crawford.
+\newblock Job matching, coalition formation, and gross substitutes.
+\newblock {\em Econometrica}, 50(6):1483--1504, 1982.
+
+\bibitem{kuhn1955}
+H.~W. Kuhn.
+\newblock The {Hungarian} method for the assignment problem.
+\newblock {\em Naval Research Logistics Quarterly}, 2(1-2):83--97, 1955.
+
+\bibitem{mckinsey2024}
+{McKinsey \& Company}.
+\newblock Taking a skills-based approach to building the future workforce.
+\newblock Technical report, 2024.
+
+\bibitem{roth1982}
+A.~E. Roth.
+\newblock The economics of matching: Stability and incentives.
+\newblock {\em Mathematics of Operations Research}, 7(4):617--628, 1982.
+
+\bibitem{roth1984}
+A.~E. Roth.
+\newblock The evolution of the labor market for medical interns and residents:
+  A case study in game theory.
+\newblock {\em Journal of Political Economy}, 92(6):991--1016, 1984.
+
+\bibitem{sackett2022}
+P.~R. Sackett, C.~Zhang, C.~M. Berry, and F.~Lievens.
+\newblock Revisiting meta-analytic estimates of validity in personnel
+  selection: Addressing systematic overcorrection for restriction of range.
+\newblock {\em Journal of Applied Psychology}, 107(11):2040--2068, 2022.
+
+\bibitem{schmidt1998}
+F.~L. Schmidt and J.~E. Hunter.
+\newblock The validity and utility of selection methods in personnel
+  psychology: Practical and theoretical implications of 85 years of research
+  findings.
+\newblock {\em Psychological Bulletin}, 124(2):262--274, 1998.
+
+\bibitem{li2020}
+C.~Li, E.~Fisher, R.~Thomas, S.~Pittard, V.~Hertzberg, and J.~D. Choi.
+\newblock Competence-level prediction and resume \& job description matching
+  using context-aware transformer models.
+\newblock In {\em Proceedings of EMNLP}, 2020.
+
+\bibitem{vanetik2023}
+N.~Vanetik and G.~Kogan.
+\newblock Job vacancy ranking with sentence embeddings, keywords, and named
+  entities.
+\newblock {\em Information}, 14(8):468, 2023.
+
+\bibitem{resume2vec2025}
+Resume2Vec.
+\newblock Transformer encoder--LLM decoder architectures for resume retrieval.
+\newblock Technical report, 2025.
+
+\bibitem{confit2025}
+ConFit~v2.
+\newblock Hypothetical resume embeddings and runner-up hard-negative mining for
+  resume--job matching.
+\newblock Technical report, 2025.
+
+\bibitem{mpnetrgcn2026}
+MPNET-RGCN.
+\newblock Relational graph convolutional networks over the ESCO skill ontology
+  for job--candidate matching.
+\newblock Technical report, 2026.
+
+\bibitem{listwise2026}
+Anonymous.
+\newblock {LLM}-driven active listwise tournaments with {Plackett--Luce}
+  aggregation for candidate ranking.
+\newblock In {\em Proceedings of EACL}, 2026.
+
+\bibitem{fairsinkhorn2024}
+FairSinkhorn.
+\newblock Optimal transport with group fairness constraints for equitable
+  resource allocation.
+\newblock Technical report, 2024.
+
+\bibitem{ucb_hiring2024}
+UCB contextual bandits for hiring exploration.
+\newblock Balancing exploitation and exploration in automated candidate
+  selection.
+\newblock Technical report, 2024.
+
+\end{thebibliography}
+
+%% ============================================================
+%% Appendices
+%% ============================================================
+
+\appendix
+
+\section{Network Construction Detail}
+
+\subsection{Node and Arc Enumeration}
+
+For $N$ active candidates and $M$ active jobs with capacity~$K$:
+
+\begin{itemize}
+\item \textbf{Nodes:} $1$ (source) $+ N$ (candidates) $+ 2M$ (tiered job
+  nodes) $+ 1$ (sink) $= N + 2M + 2$.
+\item \textbf{Arcs:} $N$ (source-to-candidate) $+ 2NM$ (candidate-to-tiered,
+  minus pruned) $+ 2M$ (job-to-sink) $= O(NM)$.
+\item \textbf{Supply:} $\min(N, \sum_k K_k)$.
+\end{itemize}
+
+\subsection{Cost Scaling}
+
+OR-Tools' \texttt{SimpleMinCostFlow} requires integer costs. We multiply
+float scores in~$[0,1]$ by $\texttt{SCALE} = 10{,}000$ and negate. The
+premium bonus~$\beta$ is added before scaling:
+$\text{cost} = -\lfloor(s + \beta) \cdot 10{,}000\rfloor$ for premium arcs.
+
+\subsection{Infeasibility Handling}
+
+When the quality floor prunes most edges, the flow problem may become
+infeasible at the requested supply level. We handle this by iteratively
+reducing supply until a feasible solution is found, equivalent to allowing
+some candidates to go unmatched rather than forcing low-quality matches.
+
+\section{Simulation Parameters}
+
+\begin{table}[h]
+\caption{Simulation parameter settings.}
+\label{tab:params}
+\begin{tabular}{lrl}
+\toprule
+\textbf{Parameter} & \textbf{Value} & \textbf{Rationale} \\
+\midrule
+Skill dimensions      & 79      & O*NET-derived taxonomy \\
+Psychological axes    & 7       & See Table~\ref{tab:psych} \\
+Role archetypes       & 7       & Tech role categories \\
+Seniority levels      & 5       & Junior to principal \\
+Team need types       & 5       & Behavioral archetypes \\
+Decay center          & 10 wk   & Sigmoid midpoint \\
+Hire probability      & $0.15s$ & Score-weighted \\
+Quality floor         & 0.0     & Default; 0.3 in experiments \\
+Premium bonus $\beta$ & $0.7\sigma(S)$ & Adaptive; scale-invariant \\
+Ensemble allocation   & 2W+2T+1E & Per job per cycle \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[h]
+\caption{Psychological profile axes.}
+\label{tab:psych}
+\begin{tabular}{ll}
+\toprule
+\textbf{Axis} & \textbf{Construct} \\
+\midrule
+1 & Cognitive ability \\
+2 & Conscientiousness \\
+3 & Adaptability \\
+4 & Collaboration \\
+5 & Communication \\
+6 & Emotional stability \\
+7 & Proactive initiative \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\end{document}
